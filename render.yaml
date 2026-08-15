@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: darkness-star-bot
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMINS
+        value: "956327348"
+      - key: CHANNEL_USERNAME
+        value: DarknessZvesd
+      - key: CHANNEL_INVITE
+        value: https://t.me/DarknessZvesd
+      - key: PYTHONUNBUFFERED
+        value: "1"
