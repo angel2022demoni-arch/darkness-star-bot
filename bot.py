@@ -13,7 +13,7 @@ from contextlib import suppress
 from typing import Any
 
 import aiohttp
-from aiogram import Bot, Dispatcher, F, Router
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatMemberStatus, ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
@@ -25,6 +25,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    TelegramObject,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -41,7 +42,7 @@ import aiosqlite
 # ---------------------------------------------------------------------------
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-ADMIN_IDS = {int(x) for x in os.getenv("ADMINS", "956327348").split(",") if x.strip().isdigit()}
+ENV_ADMINS = {int(x) for x in os.getenv("ADMINS", "956327348").split(",") if x.strip().isdigit()}
 ADMIN_STARS = 9_999_999
 
 CHANNEL_USERNAME = os.getenv("CHANNEL_USERNAME", "DarknessZvesd").replace("@", "")
@@ -49,45 +50,31 @@ CHANNEL_INVITE = os.getenv("CHANNEL_INVITE", f"https://t.me/{CHANNEL_USERNAME}")
 CHANNEL_ID_ENV = os.getenv("CHANNEL_ID", "").strip()
 CHANNEL_ID = int(CHANNEL_ID_ENV) if CHANNEL_ID_ENV.lstrip("-").isdigit() else None
 
-# Канал, куда постятся заявки на вывод. Если пусто — пробуем основной канал.
 REQ_CHANNEL_ENV = os.getenv("REQUESTS_CHANNEL_ID", "").strip()
 REQUESTS_CHANNEL_ID = int(REQ_CHANNEL_ENV) if REQ_CHANNEL_ENV.lstrip("-").isdigit() else None
 
 STARS_PER_REFERRAL = 1
 DB_PATH = os.getenv("DB_PATH", "star_bot.db")
 
-# Человеческие названия подарков по эмодзи (в API у обычных гифтов нет title).
 GIFT_TITLES: dict[str, str] = {
-    "💝": "Сердечко",
-    "❤️": "Сердечко",
-    "🧸": "Плюшевый мишка",
-    "🎁": "Подарок",
-    "🌹": "Роза",
-    "🎂": "Торт",
-    "💐": "Букет",
-    "🚀": "Ракета",
-    "🍾": "Шампанское",
-    "🏆": "Кубок",
-    "👑": "Корона",
-    "💍": "Кольцо",
-    "💎": "Кристалл",
-    "🎈": "Шарики",
-    "⭐": "Звезда",
+    "💝": "Сердечко", "❤️": "Сердечко", "🧸": "Плюшевый мишка",
+    "🎁": "Подарок", "🌹": "Роза", "🎂": "Торт", "💐": "Букет",
+    "🚀": "Ракета", "🍾": "Шампанское", "🏆": "Кубок", "👑": "Корона",
+    "💍": "Кольцо", "💎": "Кристалл", "🎈": "Шарики", "⭐": "Звезда",
 }
 
-# Фолбэк на случай, если Telegram не отдаст каталог. Цены официальные.
 FALLBACK_GIFTS: list[dict[str, Any]] = [
-    {"id": "5170145012310081615", "sticker": "💝", "title": "Сердечко", "stars": 15},
-    {"id": "5170233102089322756", "sticker": "🧸", "title": "Плюшевый мишка", "stars": 15},
-    {"id": "5170250947678437525", "sticker": "🎁", "title": "Подарок", "stars": 25},
-    {"id": "5168103777563050263", "sticker": "🌹", "title": "Роза", "stars": 25},
-    {"id": "5170144170496491616", "sticker": "🎂", "title": "Торт", "stars": 50},
-    {"id": "5170314324215857265", "sticker": "💐", "title": "Букет", "stars": 50},
-    {"id": "5170564780938756245", "sticker": "🚀", "title": "Ракета", "stars": 50},
-    {"id": "6028601630662853006", "sticker": "🍾", "title": "Шампанское", "stars": 50},
-    {"id": "5168043875654172773", "sticker": "🏆", "title": "Кубок", "stars": 100},
-    {"id": "5170690322832818290", "sticker": "💍", "title": "Кольцо", "stars": 100},
-    {"id": "5170521118301225164", "sticker": "💎", "title": "Кристалл", "stars": 100},
+    {"id": "5170145012310081615", "sticker": "💝", "title": "Сердечко", "stars": 15, "limited": False},
+    {"id": "5170233102089322756", "sticker": "🧸", "title": "Плюшевый мишка", "stars": 15, "limited": False},
+    {"id": "5170250947678437525", "sticker": "🎁", "title": "Подарок", "stars": 25, "limited": False},
+    {"id": "5168103777563050263", "sticker": "🌹", "title": "Роза", "stars": 25, "limited": False},
+    {"id": "5170144170496491616", "sticker": "🎂", "title": "Торт", "stars": 50, "limited": False},
+    {"id": "5170314324215857265", "sticker": "💐", "title": "Букет", "stars": 50, "limited": False},
+    {"id": "5170564780938756245", "sticker": "🚀", "title": "Ракета", "stars": 50, "limited": False},
+    {"id": "6028601630662853006", "sticker": "🍾", "title": "Шампанское", "stars": 50, "limited": False},
+    {"id": "5168043875654172773", "sticker": "🏆", "title": "Кубок", "stars": 100, "limited": False},
+    {"id": "5170690322832818290", "sticker": "💍", "title": "Кольцо", "stars": 100, "limited": False},
+    {"id": "5170521118301225164", "sticker": "💎", "title": "Кристалл", "stars": 100, "limited": False},
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -106,6 +93,8 @@ CREATE TABLE IF NOT EXISTS users (
     stars INTEGER NOT NULL DEFAULT 0,
     withdrawn_stars INTEGER NOT NULL DEFAULT 0,
     referrals_count INTEGER NOT NULL DEFAULT 0,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    banned INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -137,6 +126,13 @@ CREATE TABLE IF NOT EXISTS support_threads (
 async def init_db() -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(SCHEMA)
+        # миграции для старых баз
+        for sql in (
+            "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0",
+        ):
+            with suppress(Exception):
+                await db.execute(sql)
         await db.commit()
 
 
@@ -166,12 +162,12 @@ async def db_execute(query: str, params: tuple = ()) -> None:
         await db.commit()
 
 
+USER_COLS = ("id, username, full_name, referrer_id, stars, withdrawn_stars, "
+             "referrals_count, is_admin, banned, created_at")
+
+
 async def get_user(user_id: int) -> tuple | None:
-    return await db_fetchone(
-        "SELECT id, username, full_name, referrer_id, stars, withdrawn_stars, referrals_count, created_at "
-        "FROM users WHERE id=?",
-        (user_id,),
-    )
+    return await db_fetchone(f"SELECT {USER_COLS} FROM users WHERE id=?", (user_id,))
 
 
 async def upsert_user(user_id: int, username: str | None, full_name: str | None) -> tuple:
@@ -179,8 +175,8 @@ async def upsert_user(user_id: int, username: str | None, full_name: str | None)
     ts = now_iso()
     if existing is None:
         await db_execute(
-            "INSERT INTO users(id, username, full_name, stars, withdrawn_stars, referrals_count, created_at, updated_at) "
-            "VALUES (?,?,?,0,0,0,?,?)",
+            "INSERT INTO users(id, username, full_name, stars, withdrawn_stars, referrals_count, "
+            "is_admin, banned, created_at, updated_at) VALUES (?,?,?,0,0,0,0,0,?,?)",
             (user_id, username, full_name, ts, ts),
         )
     else:
@@ -193,23 +189,47 @@ async def upsert_user(user_id: int, username: str | None, full_name: str | None)
     return user
 
 
+async def is_banned(user_id: int) -> bool:
+    u = await get_user(user_id)
+    return bool(u and u[8])
+
+
+async def is_admin(user_id: int) -> bool:
+    if user_id in ENV_ADMINS:
+        return True
+    u = await get_user(user_id)
+    return bool(u and u[7])
+
+
 async def ensure_admin(user_id: int) -> None:
-    """Гарантирует, что админ есть в базе и у него нужный баланс звёзд."""
     existing = await get_user(user_id)
     ts = now_iso()
     if existing is None:
         await db_execute(
-            "INSERT INTO users(id, username, full_name, stars, withdrawn_stars, referrals_count, created_at, updated_at) "
-            "VALUES (?,?,?,?,0,0,?,?)",
+            "INSERT INTO users(id, username, full_name, stars, withdrawn_stars, referrals_count, "
+            "is_admin, banned, created_at, updated_at) VALUES (?,?,?,?,0,0,1,0,?,?)",
             (user_id, "admin", "Админ", ADMIN_STARS, ts, ts),
         )
     else:
-        # доливаем звёзды админу, если кто-то успел потратить
-        if existing[4] < ADMIN_STARS:
-            await db_execute(
-                "UPDATE users SET stars=?, updated_at=? WHERE id=?",
-                (ADMIN_STARS, ts, user_id),
-            )
+        await db_execute(
+            "UPDATE users SET is_admin=1, stars=MAX(stars,?), updated_at=? WHERE id=?",
+            (ADMIN_STARS, ts, user_id),
+        )
+
+
+async def set_admin(user_id: int, value: bool) -> None:
+    await db_execute("UPDATE users SET is_admin=?, updated_at=? WHERE id=?",
+                     (1 if value else 0, now_iso(), user_id))
+
+
+async def set_banned(user_id: int, value: bool) -> None:
+    await db_execute("UPDATE users SET banned=?, updated_at=? WHERE id=?",
+                     (1 if value else 0, now_iso(), user_id))
+
+
+async def all_user_ids() -> list[int]:
+    rows = await db_fetchall("SELECT id FROM users WHERE banned=0")
+    return [r[0] for r in rows]
 
 
 async def set_pending_referral(user_id: int, referrer_id: int) -> None:
@@ -229,9 +249,7 @@ async def set_pending_referral(user_id: int, referrer_id: int) -> None:
 
 
 async def confirm_pending_referral(user_id: int) -> tuple | None:
-    pending = await db_fetchone(
-        "SELECT referrer_id FROM pending_referrals WHERE user_id=?", (user_id,)
-    )
+    pending = await db_fetchone("SELECT referrer_id FROM pending_referrals WHERE user_id=?", (user_id,))
     if not pending:
         return None
     referrer_id = pending[0]
@@ -269,16 +287,13 @@ async def create_withdrawal(user_id: int, gift: dict) -> int:
 async def get_withdrawal(wid: int) -> tuple | None:
     return await db_fetchone(
         "SELECT id, user_id, gift_id, gift_title, gift_sticker, stars, status, admin_id, created_at "
-        "FROM withdrawals WHERE id=?",
-        (wid,),
+        "FROM withdrawals WHERE id=?", (wid,),
     )
 
 
 async def set_withdrawal_status(wid: int, status: str, admin_id: int) -> None:
-    await db_execute(
-        "UPDATE withdrawals SET status=?, admin_id=?, updated_at=? WHERE id=?",
-        (status, admin_id, now_iso(), wid),
-    )
+    await db_execute("UPDATE withdrawals SET status=?, admin_id=?, updated_at=? WHERE id=?",
+                     (status, admin_id, now_iso(), wid))
 
 
 async def refund_withdrawal(wid: int) -> None:
@@ -291,22 +306,28 @@ async def refund_withdrawal(wid: int) -> None:
             "UPDATE users SET withdrawn_stars=MAX(0, withdrawn_stars-?), updated_at=? WHERE id=?",
             (stars, now_iso(), user_id),
         )
-        await db.execute(
-            "UPDATE withdrawals SET status='rejected', updated_at=? WHERE id=?",
-            (now_iso(), wid),
-        )
+        await db.execute("UPDATE withdrawals SET status='rejected', updated_at=? WHERE id=?",
+                         (now_iso(), wid))
         await db.commit()
 
 
-async def total_stats() -> tuple[int, int, int]:
-    row = await db_fetchone(
-        "SELECT COUNT(*), COALESCE(SUM(referrals_count),0), COALESCE(SUM(stars),0) FROM users"
+async def pending_withdrawals(limit: int = 10) -> list[tuple]:
+    return await db_fetchall(
+        "SELECT id, user_id, gift_title, gift_sticker, stars, status FROM withdrawals "
+        "WHERE status='pending' ORDER BY id DESC LIMIT ?", (limit,),
     )
-    return row or (0, 0, 0)
+
+
+async def total_stats() -> tuple[int, int, int, int]:
+    row = await db_fetchone(
+        "SELECT COUNT(*), COALESCE(SUM(referrals_count),0), COALESCE(SUM(stars),0), "
+        "COALESCE(SUM(CASE WHEN banned=1 THEN 1 ELSE 0 END),0) FROM users"
+    )
+    return row or (0, 0, 0, 0)
 
 
 # ---------------------------------------------------------------------------
-# Telegram API: подарки
+# Telegram API
 # ---------------------------------------------------------------------------
 
 async def fetch_available_gifts(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
@@ -315,16 +336,14 @@ async def fetch_available_gifts(session: aiohttp.ClientSession) -> list[dict[str
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as resp:
             data = await resp.json()
     except Exception as exc:
-        logger.warning("не удалось получить каталог подарков: %s", exc)
+        logger.warning("не удалось получить каталог: %s", exc)
         return []
     if not data.get("ok"):
         logger.warning("getAvailableGifts ошибка: %s", data)
         return []
     result = []
     for gift in data.get("result", {}).get("gifts", []):
-        if gift.get("sold_out_count"):
-            continue
-        if gift.get("require_premium"):
+        if gift.get("sold_out_count") or gift.get("require_premium"):
             continue
         sticker = gift.get("sticker") if isinstance(gift.get("sticker"), dict) else {}
         emoji = sticker.get("emoji") or "🎁"
@@ -343,8 +362,7 @@ async def fetch_available_gifts(session: aiohttp.ClientSession) -> list[dict[str
     return result
 
 
-async def send_gift_api(session: aiohttp.ClientSession, user_id: int, gift_id: str,
-                        text: str | None = None) -> dict[str, Any]:
+async def send_gift_api(session, user_id: int, gift_id: str, text: str | None = None) -> dict:
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendGift"
     payload: dict[str, Any] = {"user_id": user_id, "gift_id": gift_id}
     if text:
@@ -363,7 +381,7 @@ router = Router()
 
 GIFTS: list[dict[str, Any]] = []
 HTTP_SESSION: aiohttp.ClientSession | None = None
-BOT_USERNAME: str = ""
+BOT_USERNAME = ""
 
 
 class WithdrawSG(StatesGroup):
@@ -375,20 +393,44 @@ class SupportSG(StatesGroup):
     writing = State()
 
 
-class AdminReplySG(StatesGroup):
-    waiting = State()
+class AdminSG(StatesGroup):
+    ban = State()
+    unban = State()
+    stars = State()
+    addadmin = State()
+    removeadmin = State()
+    broadcast = State()
+    userinfo = State()
+    reply = State()
+
+
+# ----- middleware: бан -----------------------------------------------------
+
+class BanMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event: TelegramObject, data: dict):
+        user = data.get("event_from_user")
+        if user and await is_banned(user.id):
+            if isinstance(event, CallbackQuery):
+                await event.answer("Доступ запрещён.", show_alert=True)
+            elif isinstance(event, Message):
+                with suppress(Exception):
+                    await event.answer("Ты заблокирован в боте.")
+            return
+        return await handler(event, data)
 
 
 # ----- клавиатуры ----------------------------------------------------------
 
-def menu_kb() -> InlineKeyboardMarkup:
+def menu_kb(admin: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="⭐ Профиль", callback_data="profile")
     b.button(text="👥 Пригласить", callback_data="invite")
     b.button(text="🎁 Вывод", callback_data="withdraw")
     b.button(text="💬 Поддержка", callback_data="support")
+    if admin:
+        b.button(text="🛠 Админка", callback_data="admin")
     b.button(text="📢 Канал", url=CHANNEL_INVITE)
-    b.adjust(2, 2, 1)
+    b.adjust(2, 2, 1, 1) if admin else b.adjust(2, 2, 1)
     return b.as_markup()
 
 
@@ -408,25 +450,20 @@ def back_kb(cb: str = "menu") -> InlineKeyboardMarkup:
 def gifts_kb(balance: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     for g in GIFTS or FALLBACK_GIFTS:
-        ok = balance >= g["stars"]
-        mark = "✅" if ok else "🔒"
+        mark = "✅" if balance >= g["stars"] else "🔒"
         lim = " 📌" if g.get("limited") else ""
-        b.button(
-            text=f"{mark} {g['sticker']} {g['title']}{lim} — {g['stars']}⭐",
-            callback_data=f"pick:{g['id']}",
-        )
+        b.button(text=f"{mark} {g['sticker']} {g['title']}{lim} — {g['stars']}⭐",
+                 callback_data=f"pick:{g['id']}")
     b.button(text="« Назад", callback_data="menu")
     b.adjust(1)
     return b.as_markup()
 
 
 def confirm_pick_kb(gift_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="✅ Да, оформить", callback_data=f"cfrm:{gift_id}"),
-            InlineKeyboardButton(text="❌ Отмена", callback_data="withdraw"),
-        ]
-    ])
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Да, оформить", callback_data=f"cfrm:{gift_id}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data="withdraw"),
+    ]])
 
 
 def admin_wd_kb(wid: int) -> InlineKeyboardMarkup:
@@ -439,9 +476,32 @@ def admin_wd_kb(wid: int) -> InlineKeyboardMarkup:
     ])
 
 
+def admin_kb() -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📊 Статистика", callback_data="adm:stats")
+    b.button(text="📋 Заявки", callback_data="adm:reqs")
+    b.button(text="⭐ Выдать звёзды", callback_data="adm:stars")
+    b.button(text="🚫 Забанить", callback_data="adm:ban")
+    b.button(text="✅ Разбанить", callback_data="adm:unban")
+    b.button(text="👑 Выдать админку", callback_data="adm:addadmin")
+    b.button(text="🧹 Снять админку", callback_data="adm:removeadmin")
+    b.button(text="🔍 Пользователь", callback_data="adm:userinfo")
+    b.button(text="📨 Рассылка", callback_data="adm:broadcast")
+    b.button(text="🔄 Обновить подарки", callback_data="adm:reloadgifts")
+    b.button(text="« В меню", callback_data="menu")
+    b.adjust(2, 2, 2, 2, 1, 1)
+    return b.as_markup()
+
+
 def support_cancel_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Закрыть", callback_data="close_support")]
+    ])
+
+
+def cancel_admin_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Отмена", callback_data="admin")]
     ])
 
 
@@ -452,14 +512,10 @@ async def is_subscribed(user_id: int) -> bool:
     try:
         m = await bot.get_chat_member(chat_id=target, user_id=user_id)
     except TelegramBadRequest as exc:
-        logger.warning("проверка подписки не удалась: %s", exc)
+        logger.warning("проверка подписки: %s", exc)
         return False
-    return m.status in {
-        ChatMemberStatus.CREATOR,
-        ChatMemberStatus.ADMINISTRATOR,
-        ChatMemberStatus.MEMBER,
-        ChatMemberStatus.RESTRICTED,
-    }
+    return m.status in {ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR,
+                        ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED}
 
 
 def ref_link(user_id: int) -> str:
@@ -473,24 +529,50 @@ def find_gift(gift_id: str) -> dict | None:
     return None
 
 
+def gift_line(g: dict) -> str:
+    lim = " 📌" if g.get("limited") else ""
+    return f"{g['sticker']} <b>{g['title']}</b>{lim} — {g['stars']} ⭐"
+
+
 def profile_text(u: tuple) -> str:
-    _id, uname, fname, _ref, stars, withdrawn, refs, _created = u
+    _id, uname, fname, _ref, stars, withdrawn, refs, adm, banned, _created = u
     avail = max(0, stars - withdrawn)
-    uname_line = f"@{uname}" if uname else "—"
-    return (
+    tags = []
+    if adm:
+        tags.append("👑 админ")
+    if banned:
+        tags.append("🚫 бан")
+    tag_line = f"Статус: {' '.join(tags)}\n" if tags else ""
+    base = (
         f"<b>⭐ Твой профиль</b>\n"
         f"Имя: {fname or '—'}\n"
-        f"Юзернейм: {uname_line}\n"
-        f"ID: <code>{_id}</code>\n"
+        f"Юзернейм: @{uname}\n" if uname else
+        f"<b>⭐ Твой профиль</b>\n"
+        f"Имя: {fname or '—'}\n"
+        f"Юзернейм: —\n"
+    )
+    return base + (
+        f"\nID: <code>{_id}</code>\n"
+        f"{tag_line}"
         f"Баланс: <b>{avail}</b> ⭐\n"
         f"Всего заработано: {stars} ⭐\n"
         f"Приглашено: <b>{refs}</b> чел.\n"
     )
 
 
-def gift_line(g: dict) -> str:
-    lim = " 📌" if g.get("limited") else ""
-    return f"{g['sticker']} <b>{g['title']}</b>{lim} — {g['stars']} ⭐"
+async def notify_channel(text: str) -> None:
+    target = REQUESTS_CHANNEL_ID or CHANNEL_ID or f"@{CHANNEL_USERNAME}"
+    with suppress(Exception):
+        await bot.send_message(target, text)
+
+
+def user_label(u: tuple | None) -> str:
+    if not u:
+        return "неизвестно"
+    _id, uname, fname = u[0], u[1], u[2]
+    name = fname or "—"
+    un = f"@{uname}" if uname else "—"
+    return f"{name} ({un}), <code>{_id}</code>"
 
 
 # ----- старт ---------------------------------------------------------------
@@ -505,18 +587,18 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
             if user[3] is None:
                 await set_pending_referral(message.from_user.id, rid)
 
+    admin = await is_admin(message.from_user.id)
     if await is_subscribed(message.from_user.id):
         await confirm_pending_referral(message.from_user.id)
         await message.answer(
             f"С возвращением, {message.from_user.full_name} 👋\n"
-            f"Приглашай друзей — за каждого подписавшегося капает ⭐.\n\n"
+            "Зови друзей — за каждого подписавшегося капает ⭐.\n\n"
             f"Твоя ссылка:\n{ref_link(message.from_user.id)}",
-            reply_markup=menu_kb(),
-            disable_web_page_preview=True,
+            reply_markup=menu_kb(admin), disable_web_page_preview=True,
         )
     else:
         await message.answer(
-            "Привет! Чтобы зайти в бота, подпишись на канал, потом жми «Проверить».\n\n"
+            "Привет! Чтобы зайти в бота, подпишись на канал и нажми «Проверить».\n\n"
             f"👉 {CHANNEL_INVITE}",
             reply_markup=sub_kb(),
         )
@@ -528,6 +610,7 @@ async def cb_check(call: CallbackQuery) -> None:
         await call.answer("Подписка не найдена. Подпишись и попробуй ещё раз.", show_alert=True)
         return
     referrer = await confirm_pending_referral(call.from_user.id)
+    admin = await is_admin(call.from_user.id)
     await call.answer("Готово, ты в деле ✅")
     if referrer:
         with suppress(Exception):
@@ -537,26 +620,25 @@ async def cb_check(call: CallbackQuery) -> None:
                 f"Всего приглашено: {referrer[6]}.",
             )
     await call.message.edit_text(
-        f"Спасибо за подписку! Теперь можно зарабатывать звёзды.\n\n"
+        "Спасибо за подписку! Теперь можно зарабатывать звёзды.\n\n"
         f"Твоя ссылка:\n{ref_link(call.from_user.id)}",
-        reply_markup=menu_kb(),
-        disable_web_page_preview=True,
+        reply_markup=menu_kb(admin), disable_web_page_preview=True,
     )
 
 
 @router.callback_query(F.data == "menu")
 async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    await call.message.edit_text("Главное меню:", reply_markup=menu_kb())
+    admin = await is_admin(call.from_user.id)
+    await call.message.edit_text("Главное меню:", reply_markup=menu_kb(admin))
 
 
-# ----- профиль -------------------------------------------------------------
+# ----- профиль / приглашение ----------------------------------------------
 
 @router.callback_query(F.data == "profile")
 async def cb_profile(call: CallbackQuery) -> None:
     u = await get_user(call.from_user.id) or await upsert_user(
-        call.from_user.id, call.from_user.username, call.from_user.full_name
-    )
+        call.from_user.id, call.from_user.username, call.from_user.full_name)
     text = profile_text(u) + f"\n🔗 {ref_link(call.from_user.id)}"
     await call.message.edit_text(text, reply_markup=back_kb(), disable_web_page_preview=True)
 
@@ -565,11 +647,10 @@ async def cb_profile(call: CallbackQuery) -> None:
 async def cb_invite(call: CallbackQuery) -> None:
     await call.message.edit_text(
         "<b>👥 Как приглашать</b>\n\n"
-        "Кидай друзьям свою ссылку. За каждого, кто перейдёт по ней и подпишется на канал, "
-        f"ты получаешь <b>{STARS_PER_REFERRAL} ⭐</b>.\n\n"
+        "Кидай друзьям свою ссылку. За каждого, кто перейдёт по нему и подпишется на канал, "
+        f"тебе прилетает <b>{STARS_PER_REFERRAL} ⭐</b>.\n\n"
         f"🔗 {ref_link(call.from_user.id)}",
-        reply_markup=back_kb(),
-        disable_web_page_preview=True,
+        reply_markup=back_kb(), disable_web_page_preview=True,
     )
 
 
@@ -580,28 +661,21 @@ async def cb_withdraw(call: CallbackQuery, state: FSMContext) -> None:
     if not await is_subscribed(call.from_user.id):
         await call.message.edit_text("Сначала нужно подписаться на канал.", reply_markup=sub_kb())
         return
-    u = await get_user(call.from_user.id)
-    if not u:
-        u = await upsert_user(call.from_user.id, call.from_user.username, call.from_user.full_name)
+    u = await get_user(call.from_user.id) or await upsert_user(
+        call.from_user.id, call.from_user.username, call.from_user.full_name)
     avail = max(0, u[4] - u[5])
-    lines = [
-        "<b>🎁 Каталог подарков</b>",
-        "",
-        "Выбирай, что хочешь вывести. Если не хватает звёзд — приводи ещё друзей.",
-        "",
-    ]
+    lines = ["<b>🎁 Каталог подарков</b>", "",
+             "Выбирай, что хочешь вывести. Если звёзд не хватает — приводи ещё друзей.", ""]
     for g in GIFTS or FALLBACK_GIFTS:
         lines.append(gift_line(g))
-    lines.append("")
-    lines.append(f"💰 Твой баланс: <b>{avail}</b> ⭐")
+    lines += ["", f"💰 Твой баланс: <b>{avail}</b> ⭐"]
     await state.set_state(WithdrawSG.pick)
     await call.message.edit_text("\n".join(lines), reply_markup=gifts_kb(avail))
 
 
 @router.callback_query(WithdrawSG.pick, F.data.startswith("pick:"))
 async def cb_pick(call: CallbackQuery, state: FSMContext) -> None:
-    gid = call.data.split(":", 1)[1]
-    g = find_gift(gid)
+    g = find_gift(call.data.split(":", 1)[1])
     if not g:
         await call.answer("Подарок не найден", show_alert=True)
         return
@@ -614,9 +688,8 @@ async def cb_pick(call: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(gift=g)
     await state.set_state(WithdrawSG.confirm)
     await call.message.edit_text(
-        f"Оформляем вывод:\n\n{gift_line(g)}\n\n"
-        f"После подачи заявка уйдёт админу. Подтвердить?",
-        reply_markup=confirm_pick_kb(gid),
+        f"Оформляем вывод:\n\n{gift_line(g)}\n\nПосле подачи заявка уйдёт админу. Подтвердить?",
+        reply_markup=confirm_pick_kb(g["id"]),
     )
 
 
@@ -630,89 +703,157 @@ async def cb_confirm(call: CallbackQuery, state: FSMContext) -> None:
         return
     u = await get_user(call.from_user.id)
     assert u
-    avail = max(0, u[4] - u[5])
-    if avail < g["stars"]:
+    if max(0, u[4] - u[5]) < g["stars"]:
         await call.answer("Недостаточно звёзд", show_alert=True)
         await state.clear()
         return
     wid = await create_withdrawal(call.from_user.id, g)
     await state.clear()
+    admin = await is_admin(call.from_user.id)
 
-    uname = f"@{u[1]}" if u[1] else "—"
     base = (
-        f"🎁 <b>Новая заявка на вывод #{wid}</b>\n\n"
-        f"От: {u[2] or '—'} ({uname})\n"
-        f"ID: <code>{u[0]}</code>\n"
-        f"Подарок: {g['sticker']} <b>{g['title']}</b>\n"
-        f"Цена: <b>{g['stars']}</b> ⭐"
+        f"🎁 <b>Новая заявка #{wid}</b>\n\n"
+        f"От: {user_label(u)}\n"
+        f"Подарок: {gift_line(g)}"
     )
-
-    # пост в канал заявок
-    target = REQUESTS_CHANNEL_ID or CHANNEL_ID or (f"@{CHANNEL_USERNAME}" if not REQUESTS_CHANNEL_ID else None)
-    if target is not None:
-        with suppress(Exception):
-            await bot.send_message(target, base)
-    else:
-        logger.warning("канал для заявок не задан — сообщение уйдёт только админам в ЛС")
-
-    # админам — с кнопками
-    for aid in ADMIN_IDS:
+    await notify_channel(base)
+    for aid in ENV_ADMINS | {u[0] for u in await db_fetchall("SELECT id FROM users WHERE is_admin=1")}:
         with suppress(Exception):
             await bot.send_message(aid, base + "\n\nДействия:", reply_markup=admin_wd_kb(wid))
 
     await call.message.edit_text(
-        f"✅ Заявка <b>#{wid}</b> оформлена!\n\n"
-        f"{gift_line(g)}\n\n"
+        f"✅ Заявка <b>#{wid}</b> оформлена!\n\n{gift_line(g)}\n\n"
         "Админ скоро её обработает. Результат придёт сюда.",
-        reply_markup=menu_kb(),
+        reply_markup=menu_kb(admin),
     )
 
 
-# ----- админ: обработка заявок --------------------------------------------
+# ----- админ: обработка заявок + отзыв в канал ----------------------------
 
 @router.callback_query(F.data.startswith("adm:"))
-async def cb_admin(call: CallbackQuery) -> None:
-    if call.from_user.id not in ADMIN_IDS:
+async def cb_admin_dispatch(call: CallbackQuery, state: FSMContext) -> None:
+    if not await is_admin(call.from_user.id):
         await call.answer("Не для тебя", show_alert=True)
         return
-    _, action, wid_s = call.data.split(":", 2)
-    wid = int(wid_s)
+    parts = call.data.split(":")
+    action = parts[1]
+
+    # навигация и действия без id
+    if action == "menu":
+        await state.clear()
+        await call.message.edit_text("🛠 <b>Админ-панель</b>", reply_markup=admin_kb())
+        return
+    if action == "stats":
+        users, refs, stars, banned = await total_stats()
+        wds = await pending_withdrawals(5)
+        text = (
+            "<b>📊 Статистика</b>\n\n"
+            f"Пользователей: <b>{users}</b>\n"
+            f"Забанено: {banned}\n"
+            f"Рефералов: {refs}\n"
+            f"Звёзд в системе: {stars}\n"
+            f"Заявок в ожидании: {len(wds)}\n"
+        )
+        await call.message.edit_text(text, reply_markup=admin_kb())
+        return
+    if action == "reqs":
+        wds = await pending_withdrawals(20)
+        if not wds:
+            await call.answer("Заявок нет", show_alert=True)
+            return
+        lines = ["<b>📋 Заявки в ожидании:</b>", ""]
+        for wid, uid, title, sticker, price, status in wds:
+            lines.append(f"#{wid} | <code>{uid}</code> | {sticker} {title} — {price}⭐")
+        await call.message.edit_text("\n".join(lines), reply_markup=admin_kb())
+        return
+    if action == "reloadgifts":
+        if HTTP_SESSION:
+            fresh = await fetch_available_gifts(HTTP_SESSION)
+            if fresh:
+                GIFTS.clear()
+                GIFTS.extend(fresh)
+        await call.answer(f"Обновлено: {len(GIFTS)} подарков", show_alert=True)
+        return
+    if action == "broadcast":
+        await state.set_state(AdminSG.broadcast)
+        await call.message.edit_text("Пришли сообщение для рассылки (текст или медиа).",
+                                     reply_markup=cancel_admin_kb())
+        return
+    if action == "ban":
+        await state.set_state(AdminSG.ban)
+        await call.message.edit_text("Пришли ID пользователя для бана.",
+                                     reply_markup=cancel_admin_kb())
+        return
+    if action == "unban":
+        await state.set_state(AdminSG.unban)
+        await call.message.edit_text("Пришли ID пользователя для разбана.",
+                                     reply_markup=cancel_admin_kb())
+        return
+    if action == "stars":
+        await state.set_state(AdminSG.stars)
+        await call.message.edit_text("Пришли: <code>ID количество</code> (можно отрицательное).",
+                                     reply_markup=cancel_admin_kb())
+        return
+    if action == "addadmin":
+        await state.set_state(AdminSG.addadmin)
+        await call.message.edit_text("Пришли ID, кому выдать админку.",
+                                     reply_markup=cancel_admin_kb())
+        return
+    if action == "removeadmin":
+        await state.set_state(AdminSG.removeadmin)
+        await call.message.edit_text("Пришли ID, у кого снять админку.",
+                                     reply_markup=cancel_admin_kb())
+        return
+    if action == "userinfo":
+        await state.set_state(AdminSG.userinfo)
+        await call.message.edit_text("Пришли ID пользователя.",
+                                     reply_markup=cancel_admin_kb())
+        return
+
+    # действия по заявке: adm:approve:<wid>
+    if action not in {"approve", "reject", "send"} or len(parts) < 3:
+        return
+    wid = int(parts[2])
     w = await get_withdrawal(wid)
     if not w:
         await call.answer("Заявка не найдена", show_alert=True)
         return
-    wid_, user_id, gift_id, gift_title, sticker, stars, status, _admin, _created = w
+    wid_, user_id, gift_id, gift_title, sticker, stars, status, _adm, _created = w
     g = {"id": gift_id, "title": gift_title, "sticker": sticker, "stars": stars}
+    target_user = await get_user(user_id)
 
-    if status in ("sent", "approved"):
-        await call.answer(f"Заявка уже в статусе «{status}»", show_alert=True)
+    if status in ("sent", "approved", "rejected"):
+        await call.answer(f"Уже в статусе «{status}»", show_alert=True)
         return
 
     if action == "approve":
         await set_withdrawal_status(wid, "approved", call.from_user.id)
+        msg_to_user = (f"✅ Твоя заявка <b>#{wid}</b> одобрена!\n{gift_line(g)}\n"
+                       "Совсем скоро подарок прилетит в профиль.")
         with suppress(Exception):
-            await bot.send_message(
-                user_id,
-                f"✅ Твоя заявка <b>#{wid}</b> одобрена!\n{gift_line(g)}\n"
-                "Скоро подарок прилетит в профиль.",
-            )
-        await call.message.edit_text(
-            call.message.text + "\n\n<i>✅ Одобрено</i>",
-            reply_markup=None,
+            await bot.send_message(user_id, msg_to_user)
+        await notify_channel(
+            f"✅ <b>Заявка #{wid} одобрена</b>\n"
+            f"Пользователь: {user_label(target_user)}\n{gift_line(g)}"
         )
+        await call.message.edit_text(call.message.text or "" + "\n\n<i>✅ Одобрено</i>",
+                                     reply_markup=None)
         await call.answer("Одобрено")
 
     elif action == "reject":
         await refund_withdrawal(wid)
         await set_withdrawal_status(wid, "rejected", call.from_user.id)
+        msg_to_user = (f"❌ Заявка <b>#{wid}</b> отклонена.\n{gift_line(g)}\n"
+                       f"Звёзды ({stars} ⭐) вернулись на баланс.")
         with suppress(Exception):
-            await bot.send_message(
-                user_id,
-                f"❌ Заявка <b>#{wid}</b> отклонена.\n{gift_line(g)}\n"
-                f"Звёзды ({stars} ⭐) вернулись на баланс.",
-            )
-        await call.message.edit_text(call.message.text + "\n\n<i>❌ Отклонено</i>", reply_markup=None)
-        await call.answer("Отклонено, звёзды возвращены")
+            await bot.send_message(user_id, msg_to_user)
+        await notify_channel(
+            f"❌ <b>Заявка #{wid} отклонена</b>\n"
+            f"Пользователь: {user_label(target_user)}\n{gift_line(g)}\nЗвёзды возвращены."
+        )
+        await call.message.edit_text(call.message.text or "" + "\n\n<i>❌ Отклонено</i>",
+                                     reply_markup=None)
+        await call.answer("Отклонено")
 
     elif action == "send":
         if HTTP_SESSION is None:
@@ -724,88 +865,148 @@ async def cb_admin(call: CallbackQuery) -> None:
         )
         if result.get("ok"):
             await set_withdrawal_status(wid, "sent", call.from_user.id)
+            msg_to_user = (f"🎉 Подарок {sticker} <b>{gift_title}</b> отправлен тебе в профиль!\n"
+                           f"Списано: {stars} ⭐")
             with suppress(Exception):
-                await bot.send_message(
-                    user_id,
-                    f"🎉 Подарок {sticker} <b>{gift_title}</b> отправлен тебе в профиль!\n"
-                    f"Списано: {stars} ⭐",
-                )
-            await call.message.edit_text(call.message.text + "\n\n<i>🎁 Выдано</i>", reply_markup=None)
+                await bot.send_message(user_id, msg_to_user)
+            await notify_channel(
+                f"🎁 <b>Заявка #{wid} выдана</b>\n"
+                f"Пользователь: {user_label(target_user)}\n{gift_line(g)}"
+            )
+            await call.message.edit_text(call.message.text or "" + "\n\n<i>🎁 Выдано</i>",
+                                         reply_markup=None)
             await call.answer("Подарок отправлен")
         else:
             desc = result.get("description", "неизвестная ошибка")
             await call.answer(f"Не удалось отправить: {desc}", show_alert=True)
-            logger.warning("sendGift ошибка по заявке #%s: %s", wid, result)
+            logger.warning("sendGift по заявке #%s: %s", wid, result)
 
 
-# ----- поддержка -----------------------------------------------------------
+# ----- админ: ввод данных --------------------------------------------------
 
-@router.callback_query(F.data == "support")
-async def cb_support(call: CallbackQuery, state: FSMContext) -> None:
-    await db_execute(
-        "INSERT INTO support_threads(user_id, open, updated_at) VALUES (?,?,?) "
-        "ON CONFLICT(user_id) DO UPDATE SET open=1, updated_at=excluded.updated_at",
-        (call.from_user.id, now_iso()),
-    )
-    await state.set_state(SupportSG.writing)
-    await call.message.edit_text(
-        "💬 <b>Поддержка</b>\n\n"
-        "Опиши проблему одним сообщением. Мы ответим сюда, как только разберёмся.\n"
-        "Чтобы закрыть диалог — жми кнопку ниже.",
-        reply_markup=support_cancel_kb(),
-    )
-
-
-@router.callback_query(F.data == "close_support")
-async def cb_close_support(call: CallbackQuery, state: FSMContext) -> None:
-    await db_execute("UPDATE support_threads SET open=0, updated_at=? WHERE user_id=?",
-                     (now_iso(), call.from_user.id))
+@router.message(AdminSG.ban)
+async def adm_ban(message: Message, state: FSMContext):
     await state.clear()
-    await call.message.edit_text("Диалог с поддержкой закрыт. Если что — пиши снова 👋",
-                                 reply_markup=menu_kb())
-
-
-@router.message(SupportSG.writing)
-async def msg_support(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await db_execute("UPDATE support_threads SET open=1, updated_at=? WHERE user_id=?",
-                     (now_iso(), message.from_user.id))
-    uname = f"@{message.from_user.username}" if message.from_user.username else "—"
-    text = (
-        f"🆘 <b>Новое сообщение в поддержку</b>\n\n"
-        f"От: {message.from_user.full_name} ({uname})\n"
-        f"ID: <code>{message.from_user.id}</code>\n\n"
-        f"{message.text or '(медиа или другой тип сообщения)'}"
-    )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✍️ Ответить", callback_data=f"reply:{message.from_user.id}")]
-    ])
-    for aid in ADMIN_IDS:
-        with suppress(Exception):
-            if message.text:
-                await bot.send_message(aid, text, reply_markup=kb)
-            else:
-                await bot.send_message(aid, text)
-                with suppress(Exception):
-                    await bot.copy_message(aid, message.from_user.id, message.message_id)
-    await message.answer("Сообщение отправлено в поддержку. Жди ответа сюда 👌",
-                         reply_markup=menu_kb())
-
-
-@router.callback_query(F.data.startswith("reply:"))
-async def cb_reply(call: CallbackQuery, state: FSMContext) -> None:
-    if call.from_user.id not in ADMIN_IDS:
-        await call.answer("Не для тебя", show_alert=True)
+    if not (message.text and message.text.strip().isdigit()):
+        await message.answer("ID должен быть числом.", reply_markup=admin_kb())
         return
-    target = int(call.data.split(":", 1)[1])
-    await state.update_data(reply_to=target)
-    await state.set_state(AdminReplySG.waiting)
-    await call.message.answer("Напиши ответ пользователю. Следующее твоё сообщение уйдёт ему.")
-    await call.answer()
+    uid = int(message.text.strip())
+    if not await get_user(uid):
+        await message.answer("Такого пользователя нет в базе.", reply_markup=admin_kb())
+        return
+    if await is_admin(uid):
+        await message.answer("Нельзя забанить админа.", reply_markup=admin_kb())
+        return
+    await set_banned(uid, True)
+    u = await get_user(uid)
+    await notify_channel(f"🚫 Пользователь {user_label(u)} забанен.")
+    await message.answer(f"Забанен: {user_label(u)}", reply_markup=admin_kb())
 
 
-@router.message(AdminReplySG.waiting)
-async def send_reply(message: Message, state: FSMContext) -> None:
+@router.message(AdminSG.unban)
+async def adm_unban(message: Message, state: FSMContext):
+    await state.clear()
+    if not (message.text and message.text.strip().isdigit()):
+        await message.answer("ID должен быть числом.", reply_markup=admin_kb())
+        return
+    uid = int(message.text.strip())
+    await set_banned(uid, False)
+    u = await get_user(uid)
+    await notify_channel(f"✅ Пользователь {user_label(u)} разбанен.")
+    await message.answer(f"Разбанен: {user_label(u)}", reply_markup=admin_kb())
+
+
+@router.message(AdminSG.stars)
+async def adm_stars(message: Message, state: FSMContext):
+    await state.clear()
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].lstrip("-").isdigit():
+        await message.answer("Формат: <code>ID количество</code>", reply_markup=admin_kb())
+        return
+    uid, amount = int(parts[0]), int(parts[1])
+    if not await get_user(uid):
+        await message.answer("Пользователь не найден.", reply_markup=admin_kb())
+        return
+    await db_execute("UPDATE users SET stars=MAX(0, stars+?), updated_at=? WHERE id=?",
+                     (amount, now_iso(), uid))
+    u = await get_user(uid)
+    sign = f"{amount:+d}"
+    await notify_channel(f"⭐ Пользователю {user_label(u)} изменён баланс: {sign} ⭐")
+    await message.answer(f"Готово. Новый баланс {user_label(u)}: {u[4]} ⭐",
+                         reply_markup=admin_kb())
+
+
+@router.message(AdminSG.addadmin)
+async def adm_addadmin(message: Message, state: FSMContext):
+    await state.clear()
+    if not (message.text and message.text.strip().isdigit()):
+        await message.answer("ID должен быть числом.", reply_markup=admin_kb())
+        return
+    uid = int(message.text.strip())
+    u = await get_user(uid)
+    if not u:
+        await message.answer("Пользователь не найден. Пусть сначала напишет боту /start.",
+                             reply_markup=admin_kb())
+        return
+    await set_admin(uid, True)
+    with suppress(Exception):
+        await bot.send_message(uid, "🎉 Тебе выданы права администратора в боте!")
+    await notify_channel(f"👑 Пользователю {user_label(u)} выдана админка.")
+    await message.answer(f"Админка выдана: {user_label(u)}", reply_markup=admin_kb())
+
+
+@router.message(AdminSG.removeadmin)
+async def adm_removeadmin(message: Message, state: FSMContext):
+    await state.clear()
+    if not (message.text and message.text.strip().isdigit()):
+        await message.answer("ID должен быть числом.", reply_markup=admin_kb())
+        return
+    uid = int(message.text.strip())
+    if uid in ENV_ADMINS:
+        await message.answer("Это главный админ из конфига — его нельзя разжалить из бота.",
+                             reply_markup=admin_kb())
+        return
+    await set_admin(uid, False)
+    u = await get_user(uid)
+    await notify_channel(f"🧹 У пользователя {user_label(u)} снята админка.")
+    await message.answer(f"Админка снята: {user_label(u)}", reply_markup=admin_kb())
+
+
+@router.message(AdminSG.userinfo)
+async def adm_userinfo(message: Message, state: FSMContext):
+    await state.clear()
+    if not (message.text and message.text.strip().isdigit()):
+        await message.answer("ID должен быть числом.", reply_markup=admin_kb())
+        return
+    uid = int(message.text.strip())
+    u = await get_user(uid)
+    if not u:
+        await message.answer("Пользователь не найден.", reply_markup=admin_kb())
+        return
+    await message.answer(profile_text(u), reply_markup=admin_kb())
+
+
+@router.message(AdminSG.broadcast)
+async def adm_broadcast(message: Message, state: FSMContext):
+    await state.clear()
+    ids = await all_user_ids()
+    ok, fail = 0, 0
+    for uid in ids:
+        try:
+            if message.text:
+                await bot.send_message(uid, message.text)
+            else:
+                await bot.copy_message(uid, message.from_user.id, message.message_id)
+            ok += 1
+        except Exception:
+            fail += 1
+        await asyncio.sleep(0.05)
+    await message.answer(f"📨 Рассылка завершена.\nДоставлено: {ok}\nНе доставлено: {fail}",
+                         reply_markup=admin_kb())
+
+
+@router.message(AdminSG.reply)
+async def adm_reply(message: Message, state: FSMContext):
     data = await state.get_data()
     target = data.get("reply_to")
     await state.clear()
@@ -817,69 +1018,92 @@ async def send_reply(message: Message, state: FSMContext) -> None:
         else:
             await bot.send_message(target, "💬 <b>Ответ поддержки:</b>")
             await bot.copy_message(target, message.from_user.id, message.message_id)
-        await message.answer("Ответ отправлен ✅")
+        u = await get_user(target)
+        await notify_channel(f"💬 Поддержка ответила пользователю {user_label(u)}.")
+        await message.answer("Ответ отправлен ✅", reply_markup=admin_kb())
     except TelegramForbiddenError:
-        await message.answer("Пользователь заблокировал бота — ответ не доставлен.")
+        await message.answer("Пользователь заблокировал бота — ответ не доставлен.",
+                             reply_markup=admin_kb())
     except Exception as exc:
-        await message.answer(f"Не удалось отправить: {exc}")
+        await message.answer(f"Не удалось отправить: {exc}", reply_markup=admin_kb())
 
 
-# ----- админ-команды -------------------------------------------------------
-
-@router.message(Command("admin"))
-async def cmd_admin(message: Message) -> None:
-    if message.from_user.id not in ADMIN_IDS:
+@router.callback_query(F.data == "admin")
+async def cb_admin_menu(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    if not await is_admin(call.from_user.id):
+        await call.answer("Не для тебя", show_alert=True)
         return
-    users, refs, stars = await total_stats()
-    wds = await db_fetchall(
-        "SELECT id, user_id, gift_title, gift_sticker, stars, status FROM withdrawals "
-        "WHERE status='pending' ORDER BY id DESC LIMIT 10"
+    await call.message.edit_text("🛠 <b>Админ-панель</b>", reply_markup=admin_kb())
+
+
+# ----- поддержка -----------------------------------------------------------
+
+@router.callback_query(F.data == "support")
+async def cb_support(call: CallbackQuery, state: FSMContext):
+    await db_execute(
+        "INSERT INTO support_threads(user_id, open, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET open=1, updated_at=excluded.updated_at",
+        (call.from_user.id, now_iso()),
     )
-    lines = [
-        "<b>🛠 Админка</b>",
-        f"Юзеров: {users}",
-        f"Рефералов: {refs}",
-        f"Звёзд в системе: {stars}",
-        f"Заявок в ожидании: {len(wds)}",
-        "",
-    ]
-    if wds:
-        lines.append("<b>Последние:</b>")
-        for wid, uid, title, sticker, price, status in wds:
-            lines.append(f"#{wid} | <code>{uid}</code> | {sticker} {title} — {price}⭐")
-    await message.answer("\n".join(lines))
+    await state.set_state(SupportSG.writing)
+    await call.message.edit_text(
+        "💬 <b>Поддержка</b>\n\nОпиши проблему одним сообщением — ответим прямо сюда.\n"
+        "Чтобы закрыть диалог, жми кнопку ниже.",
+        reply_markup=support_cancel_kb(),
+    )
 
 
-@router.message(Command("addstars"))
-async def cmd_addstars(message: Message, command: CommandObject) -> None:
-    if message.from_user.id not in ADMIN_IDS:
-        return
-    args = (command.args or "").split()
-    if len(args) < 2 or not args[0].isdigit() or not args[1].lstrip("-").isdigit():
-        await message.answer("Формат: /addstars <user_id> <количество>")
-        return
-    uid, amount = int(args[0]), int(args[1])
-    if not await get_user(uid):
-        await message.answer("Такого пользователя нет в базе.")
-        return
-    await db_execute("UPDATE users SET stars=MAX(0, stars+?), updated_at=? WHERE id=?",
-                     (amount, now_iso(), uid))
-    await message.answer(f"Готово. {uid}: {amount:+d} ⭐")
+@router.callback_query(F.data == "close_support")
+async def cb_close(call: CallbackQuery, state: FSMContext):
+    await db_execute("UPDATE support_threads SET open=0, updated_at=? WHERE user_id=?",
+                     (now_iso(), call.from_user.id))
+    await state.clear()
+    admin = await is_admin(call.from_user.id)
+    await call.message.edit_text("Диалог с поддержкой закрыт. Если что — пиши снова 👋",
+                                 reply_markup=menu_kb(admin))
 
 
-@router.message(Command("gifts"))
-async def cmd_gifts(message: Message) -> None:
-    if message.from_user.id not in ADMIN_IDS:
+@router.message(SupportSG.writing)
+async def msg_support(message: Message, state: FSMContext):
+    await state.clear()
+    await db_execute("UPDATE support_threads SET open=1, updated_at=? WHERE user_id=?",
+                     (now_iso(), message.from_user.id))
+    u = await get_user(message.from_user.id)
+    base = (
+        f"🆕 <b>Новое сообщение в поддержку</b>\n\nОт: {user_label(u)}\n\n"
+        f"{message.text or '(медиа / без текста)'}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✍️ Ответить", callback_data=f"reply:{message.from_user.id}")]
+    ])
+    for aid in ENV_ADMINS | {row[0] for row in await db_fetchall("SELECT id FROM users WHERE is_admin=1")}:
+        with suppress(Exception):
+            await bot.send_message(aid, base, reply_markup=kb)
+            if not message.text:
+                with suppress(Exception):
+                    await bot.copy_message(aid, message.from_user.id, message.message_id)
+    await notify_channel(f"🆕 Сообщение в поддержку от {user_label(u)}.")
+    admin = await is_admin(message.from_user.id)
+    await message.answer("Сообщение отправлено в поддержку. Жди ответа сюда 👌",
+                         reply_markup=menu_kb(admin))
+
+
+@router.callback_query(F.data.startswith("reply:"))
+async def cb_reply(call: CallbackQuery, state: FSMContext):
+    if not await is_admin(call.from_user.id):
+        await call.answer("Не для тебя", show_alert=True)
         return
-    lines = ["<b>Каталог:</b>", ""]
-    for g in GIFTS or FALLBACK_GIFTS:
-        lines.append(f"{gift_line(g)}  <code>{g['id']}</code>")
-    await message.answer("\n".join(lines))
+    target = int(call.data.split(":", 1)[1])
+    await state.update_data(reply_to=target)
+    await state.set_state(AdminSG.reply)
+    await call.message.answer("Напиши ответ пользователю. Следующее твоё сообщение уйдёт ему.")
+    await call.answer()
 
 
 # ----- health и запуск ----------------------------------------------------
 
-async def health_server() -> None:
+async def health_server():
     from aiohttp import web
 
     async def health(_):
@@ -895,26 +1119,26 @@ async def health_server() -> None:
     logger.info("health слушает порт %d", port)
 
 
-async def on_startup() -> None:
+async def on_startup():
     global HTTP_SESSION, BOT_USERNAME, GIFTS
     await init_db()
-    for aid in ADMIN_IDS:
+    for aid in ENV_ADMINS:
         await ensure_admin(aid)
-        # пытаемся подтянуть ник админа
         with suppress(Exception):
             chat = await bot.get_chat(aid)
             await upsert_user(aid, chat.username, chat.full_name)
             await ensure_admin(aid)
     HTTP_SESSION = aiohttp.ClientSession()
     GIFTS = await fetch_available_gifts(HTTP_SESSION) or FALLBACK_GIFTS
-    logger.info("загружено подарков: %d", len(GIFTS))
     me = await bot.get_me()
     BOT_USERNAME = me.username
-    logger.info("бот @%s готов", BOT_USERNAME)
+    logger.info("бот @%s готов, подарков: %d", BOT_USERNAME, len(GIFTS))
 
 
-async def run() -> None:
+async def run():
     await on_startup()
+    dp.message.middleware(BanMiddleware())
+    dp.callback_query.middleware(BanMiddleware())
     dp.include_router(router)
     await asyncio.gather(
         health_server(),
