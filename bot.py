@@ -1244,6 +1244,21 @@ async def cb_reply(call: CallbackQuery, state: FSMContext):
 
 # ----- health и запуск ----------------------------------------------------
 
+async def _self_pinger():
+    """Раз в 10 минут дёргает собственный /health, чтобы free-тариф Render не засыпал."""
+    public_url = os.getenv("PUBLIC_URL", "https://darkness-star-bot.onrender.com").rstrip("/")
+    interval = int(os.getenv("SELF_PING_INTERVAL", "600"))
+    await asyncio.sleep(30)
+    while True:
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(f"{public_url}/health", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    logger.info("self-ping -> %s", r.status)
+        except Exception as exc:
+            logger.warning("self-ping ошибка: %s", exc)
+        await asyncio.sleep(interval)
+
+
 async def health_server():
     from aiohttp import web
 
@@ -1283,6 +1298,7 @@ async def run():
     dp.include_router(router)
     await asyncio.gather(
         health_server(),
+        _self_pinger(),
         dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types()),
     )
 
