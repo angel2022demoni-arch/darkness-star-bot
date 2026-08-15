@@ -119,7 +119,18 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 CREATE TABLE IF NOT EXISTS support_threads (
     user_id INTEGER PRIMARY KEY,
     open INTEGER NOT NULL DEFAULT 1,
+    admin_id INTEGER,
+    unread_user INTEGER NOT NULL DEFAULT 0,
+    unread_admin INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS support_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    sender TEXT NOT NULL,
+    text TEXT,
+    has_media INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
 );
 """
 
@@ -130,6 +141,9 @@ async def init_db():
         for sql in (
             "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE support_threads ADD COLUMN admin_id INTEGER",
+            "ALTER TABLE support_threads ADD COLUMN unread_user INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE support_threads ADD COLUMN unread_admin INTEGER NOT NULL DEFAULT 0",
         ):
             with suppress(Exception):
                 await db.execute(sql)
@@ -363,6 +377,83 @@ async def pending_withdrawals(limit=10):
     )
 
 
+# ----- поддержка -----------------------------------------------------------
+
+ACTIVE_DIALOG: dict[int, int] = {}  # admin_id -> user_id
+
+
+async def support_open(user_id: int):
+    await db_execute(
+        "INSERT INTO support_threads(user_id, open, unread_user, unread_admin, updated_at) "
+        "VALUES (?,1,0,1,?) ON CONFLICT(user_id) DO UPDATE SET open=1, updated_at=excluded.updated_at",
+        (user_id, now_iso()),
+    )
+
+
+async def support_close(user_id: int):
+    await db_execute("UPDATE support_threads SET open=0, updated_at=? WHERE user_id=?",
+                     (now_iso(), user_id))
+
+
+async def support_is_open(user_id: int) -> bool:
+    row = await db_fetchone("SELECT open FROM support_threads WHERE user_id=?", (user_id,))
+    return bool(row and row[0])
+
+
+async def support_assign(user_id: int, admin_id: int):
+    await db_execute("UPDATE support_threads SET admin_id=?, open=1, updated_at=? WHERE user_id=?",
+                     (admin_id, now_iso(), user_id))
+
+
+async def support_add_message(user_id: int, sender: str, text, has_media: bool):
+    ts = now_iso()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO support_messages(user_id, sender, text, has_media, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (user_id, sender, text, 1 if has_media else 0, ts),
+        )
+        if sender == "user":
+            await db.execute(
+                "UPDATE support_threads SET unread_admin=unread_admin+1, updated_at=? WHERE user_id=?",
+                (ts, user_id),
+            )
+        else:
+            await db.execute(
+                "UPDATE support_threads SET unread_user=unread_user+1, updated_at=? WHERE user_id=?",
+                (ts, user_id),
+            )
+        await db.commit()
+
+
+async def support_history(user_id: int, limit: int = 10):
+    return await db_fetchall(
+        "SELECT sender, text, has_media, created_at FROM support_messages "
+        "WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, limit),
+    )
+
+
+async def open_support_threads():
+    return await db_fetchall(
+        "SELECT user_id, admin_id, unread_user, unread_admin, updated_at "
+        "FROM support_threads WHERE open=1 ORDER BY updated_at DESC"
+    )
+
+
+def _has_media(message) -> bool:
+    return bool(message.photo or message.video or message.voice or message.video_note
+                or message.audio or message.document or message.sticker or message.animation)
+
+
+def _msg_preview(message) -> str:
+    if message.text:
+        return message.text
+    for kind in ("photo","video","voice","video_note","audio","document","sticker","animation"):
+        if getattr(message, kind, None):
+            return f"[{kind}]"
+    return "[сообщение]"
+
+
 async def total_stats():
     row = await db_fetchone(
         "SELECT COUNT(*), COALESCE(SUM(referrals_count),0), COALESCE(SUM(stars),0), "
@@ -430,10 +521,6 @@ BOT_USERNAME = ""
 class WithdrawSG(StatesGroup):
     pick = State()
     confirm = State()
-
-
-class SupportSG(StatesGroup):
-    writing = State()
 
 
 class AdminSG(StatesGroup):
@@ -522,8 +609,9 @@ def admin_kb():
     b.button(text="⭐ Звёзды", callback_data="adm:stars")
     b.button(text="📨 Рассылка", callback_data="adm:broadcast")
     b.button(text="🔄 Подарки", callback_data="adm:reloadgifts")
+    b.button(text="💬 Поддержка", callback_data="adm:support")
     b.button(text="« В меню", callback_data="menu")
-    b.adjust(2, 2, 2, 1, 1)
+    b.adjust(2, 2, 2, 1, 1, 1)
     return b.as_markup()
 
 
@@ -567,9 +655,28 @@ def user_detail_kb(u):
     return b.as_markup()
 
 
-def support_cancel_kb():
+def user_support_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Закрыть", callback_data="close_support")]
+        [InlineKeyboardButton(text="📜 История", callback_data="sup:history")],
+        [InlineKeyboardButton(text="❌ Закрыть диалог", callback_data="close_support")],
+    ])
+
+
+def admin_support_threads_kb(threads):
+    b = InlineKeyboardBuilder()
+    for user_id, admin_id, unread_user, unread_admin, _ in threads:
+        mark = "🔵" if unread_admin else "•"
+        b.button(text=f"{mark} Диалог {user_id}", callback_data=f"asup:open:{user_id}")
+    b.button(text="« К админке", callback_data="admin")
+    b.adjust(1)
+    return b.as_markup()
+
+
+def admin_thread_kb(user_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📜 История", callback_data=f"asup:hist:{user_id}")],
+        [InlineKeyboardButton(text="❌ Закрыть диалог", callback_data=f"asup:close:{user_id}")],
+        [InlineKeyboardButton(text="« К диалогам", callback_data="adm:support")],
     ])
 
 
@@ -896,6 +1003,19 @@ async def cb_admin_dispatch(call: CallbackQuery, state: FSMContext):
         await call.message.edit_text(
             "Введи @username, ID или имя для поиска.", reply_markup=cancel_admin_kb())
         return
+    if action == "support":
+        threads = await open_support_threads()
+        if not threads:
+            await call.message.edit_text("Открытых диалогов нет.", reply_markup=admin_kb())
+            return
+        lines = [f"<b>💬 Открытые диалоги ({len(threads)})</b>", ""]
+        for user_id, _adm, _uu, unread_admin, _upd in threads:
+            u = await get_user(user_id)
+            mark = " 🔵" if unread_admin else ""
+            lines.append(f"• {user_label(u)}{mark}")
+        await call.message.edit_text("\n".join(lines),
+                                     reply_markup=admin_support_threads_kb(threads))
+        return
 
     # действия по заявке
     if action not in {"approve", "reject", "send"} or len(parts) < 3:
@@ -1184,39 +1304,145 @@ async def cb_admin_menu(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "support")
 async def cb_support(call: CallbackQuery, state: FSMContext):
-    await db_execute(
-        "INSERT INTO support_threads(user_id, open, updated_at) VALUES (?,?,?) "
-        "ON CONFLICT(user_id) DO UPDATE SET open=1, updated_at=excluded.updated_at",
-        (call.from_user.id, now_iso()),
-    )
-    await state.set_state(SupportSG.writing)
+    await state.clear()
+    await support_open(call.from_user.id)
+    await db_execute("UPDATE support_threads SET unread_user=0, updated_at=? WHERE user_id=?",
+                     (now_iso(), call.from_user.id))
     await call.message.edit_text(
-        "💬 <b>Поддержка</b>\n\nОпиши проблему одним сообщением — ответим прямо сюда.",
-        reply_markup=support_cancel_kb(),
+        "💬 <b>Поддержка</b>\n\n"
+        "Просто пришли сообщение — ответ придёт прямо сюда. Можно писать несколько раз подряд "
+        "и прикладывать фото/видео/документы. Когда вопрос решён — нажми «Закрыть диалог».",
+        reply_markup=user_support_kb(),
     )
+
+
+@router.callback_query(F.data == "sup:history")
+async def cb_user_history(call: CallbackQuery):
+    rows = await support_history(call.from_user.id, 15)
+    if not rows:
+        await call.answer("История пуста.", show_alert=True)
+        return
+    lines = ["<b>📜 История диалога</b>", ""]
+    for sender, text, has_media, _created in reversed(rows):
+        who = "👤 Ты" if sender == "user" else "🛠 Поддержка"
+        body = text or ("[вложение]" if has_media else "[пусто]")
+        lines.append(f"{who}: {body}")
+    await call.message.edit_text("\n".join(lines)[:4000], reply_markup=user_support_kb())
 
 
 @router.callback_query(F.data == "close_support")
-async def cb_close(call: CallbackQuery, state: FSMContext):
-    await db_execute("UPDATE support_threads SET open=0, updated_at=? WHERE user_id=?",
-                     (now_iso(), call.from_user.id))
-    await state.clear()
+async def cb_close_support(call: CallbackQuery):
+    await support_close(call.from_user.id)
     admin = await is_admin(call.from_user.id)
-    await call.message.edit_text("Диалог с поддержкой закрыт. Если что — пиши снова 👋",
-                                 reply_markup=menu_kb(admin))
+    await call.message.edit_text(
+        "Диалог с поддержкой закрыт. Если что — пиши снова 👋",
+        reply_markup=menu_kb(admin),
+    )
 
 
-@router.message(SupportSG.writing)
-async def msg_support(message: Message, state: FSMContext):
+@router.callback_query(F.data.startswith("asup:open:"))
+async def cb_asup_open(call: CallbackQuery, state: FSMContext):
+    if not await is_admin(call.from_user.id):
+        return
+    target = int(call.data.split(":")[-1])
+    await support_assign(target, call.from_user.id)
+    await db_execute("UPDATE support_threads SET unread_admin=0, updated_at=? WHERE user_id=?",
+                     (now_iso(), target))
+    ACTIVE_DIALOG[call.from_user.id] = target
+    await state.set_state(AdminSG.reply)
+    u = await get_user(target)
+    await call.message.edit_text(
+        f"💬 <b>Диалог с {user_label(u)}</b>\n\n"
+        "Все следующие твои сообщения уйдут пользователю. Чтобы выйти — жми кнопку ниже.",
+        reply_markup=admin_thread_kb(target),
+    )
+
+
+@router.callback_query(F.data.startswith("asup:hist:"))
+async def cb_asup_hist(call: CallbackQuery):
+    if not await is_admin(call.from_user.id):
+        return
+    target = int(call.data.split(":")[-1])
+    rows = await support_history(target, 20)
+    u = await get_user(target)
+    lines = [f"<b>📜 История с {user_label(u)}</b>", ""]
+    for sender, text, has_media, _created in reversed(rows):
+        who = "👤" if sender == "user" else "🛠"
+        body = text or ("[вложение]" if has_media else "[пусто]")
+        lines.append(f"{who} {body}")
+    await call.message.edit_text("\n".join(lines)[:4000], reply_markup=admin_thread_kb(target))
+
+
+@router.callback_query(F.data.startswith("asup:close:"))
+async def cb_asup_close(call: CallbackQuery, state: FSMContext):
+    if not await is_admin(call.from_user.id):
+        return
+    target = int(call.data.split(":")[-1])
+    await support_close(target)
+    ACTIVE_DIALOG.pop(call.from_user.id, None)
+    if await state.get_state() == AdminSG.reply:
+        await state.clear()
+    with suppress(Exception):
+        await bot.send_message(
+            target,
+            "🛠 Диалог с поддержкой закрыт администратором. Если появится новый вопрос — пиши.",
+        )
+    await call.message.edit_text(f"Диалог с <code>{target}</code> закрыт.", reply_markup=admin_kb())
+
+
+@router.message(AdminSG.reply)
+async def admin_supports_reply(message: Message, state: FSMContext):
+    target = ACTIVE_DIALOG.get(message.from_user.id)
+    if not target:
+        await state.clear()
+        await message.answer("Нет активного диалога. Открой его через админку.",
+                             reply_markup=admin_kb())
+        return
+    if not await support_is_open(target):
+        ACTIVE_DIALOG.pop(message.from_user.id, None)
+        await state.clear()
+        await message.answer("Пользователь закрыл диалог.", reply_markup=admin_kb())
+        return
+    try:
+        if message.text:
+            await bot.send_message(target, f"💬 <b>Поддержка:</b>\n\n{message.text}")
+        else:
+            await bot.send_message(target, "💬 <b>Поддержка:</b>")
+            await bot.copy_message(target, message.from_user.id, message.message_id)
+        await support_add_message(target, "admin",
+                                   message.text if message.text else None,
+                                   _has_media(message))
+        await message.answer("✅ Отправлено. Можешь продолжать или закрыть диалог.")
+    except TelegramForbiddenError:
+        await message.answer("Пользователь заблокировал бота.",
+                             reply_markup=admin_thread_kb(target))
+    except Exception as exc:
+        await message.answer(f"Не удалось отправить: {exc}",
+                             reply_markup=admin_thread_kb(target))
+
+
+@router.message()
+async def user_support_message(message: Message, state: FSMContext):
+    """Любое сообщение от пользователя внутри открытого диалога поддержки."""
+    cur_state = await state.get_state()
+    if cur_state is not None:
+        return  # активен админский FSM-диалог — не перехватываем
     await state.clear()
-    await db_execute("UPDATE support_threads SET open=1, updated_at=? WHERE user_id=?",
-                     (now_iso(), message.from_user.id))
+    if not await support_is_open(message.from_user.id):
+        return
+    if await is_admin(message.from_user.id) and message.from_user.id in ACTIVE_DIALOG:
+        # на всякий случай — должно ловиться AdminSG.reply выше
+        return
+    preview = _msg_preview(message)
+    await support_add_message(message.from_user.id, "user",
+                               message.text if message.text else preview,
+                               _has_media(message))
     u = await get_user(message.from_user.id)
-    base = (f"🆕 <b>Новое сообщение в поддержку</b>\n\nОт: {user_label(u)}\n\n"
-            f"{message.text or '(медиа / без текста)'}")
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✍️ Ответить", callback_data=f"reply:{message.from_user.id}")]
-    ])
+    base = (f"🆕 <b>Сообщение в поддержку</b>\n\nОт: {user_label(u)}\n\n{preview}")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✍️ Ответить",
+                             callback_data=f"asup:open:{message.from_user.id}")
+    ]])
     admin_ids = ENV_ADMINS | {r[0] for r in await db_fetchall("SELECT id FROM users WHERE is_admin=1")}
     for aid in admin_ids:
         with suppress(Exception):
@@ -1224,22 +1450,9 @@ async def msg_support(message: Message, state: FSMContext):
             if not message.text:
                 with suppress(Exception):
                     await bot.copy_message(aid, message.from_user.id, message.message_id)
-    await notify_channel(f"🆕 Сообщение в поддержку от {user_label(u)}.")
-    admin = await is_admin(message.from_user.id)
-    await message.answer("Сообщение отправлено в поддержку. Жди ответа сюда 👌",
-                         reply_markup=menu_kb(admin))
-
-
-@router.callback_query(F.data.startswith("reply:"))
-async def cb_reply(call: CallbackQuery, state: FSMContext):
-    if not await is_admin(call.from_user.id):
-        await call.answer("Не для тебя", show_alert=True)
-        return
-    target = int(call.data.split(":", 1)[1])
-    await state.update_data(reply_to=target)
-    await state.set_state(AdminSG.reply)
-    await call.message.answer("Напиши ответ пользователю. Следующее твоё сообщение уйдёт ему.")
-    await call.answer()
+    await notify_channel(f"💬 Поддержка: новое сообщение от {user_label(u)}")
+    with suppress(Exception):
+        await message.answer("Сообщение доставлено в поддержку 👌")
 
 
 # ----- health и запуск ----------------------------------------------------
